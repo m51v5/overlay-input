@@ -12,9 +12,9 @@ anyhow = "1.0.104"
 eframe = { version = "0.37", default-features = false, features = ["clipboard", "glow", "links"] }
 egui = "0.37"
 gilrs = { version = "0.11", default-features = false, features = ["xinput"] }
-global-hotkey = "0.8"
+global-hotkey = "0.10"
 hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }
-notify = "8.2.0"
+notify = "9.0.0"
 schemars = "1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
@@ -22,8 +22,8 @@ tiny-skia = "0.12"
 toml = "1.1.8"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-tray-icon = "0.26"
-usvg = { version = "0.48", default-features = false }
+tray-icon = "0.27"
+usvg = { version = "0.50", default-features = false }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
 winit = "0.30"
 
