@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::{BLUE, BORDER, DANGER, PANEL, PANEL_2, card, fields, muted};
 use crate::ui::schema::{Forms, humanize};
 use crate::ui::tree::{self, Kind};
+use crate::widgets::look;
 
 /// Darker than controls, so slider rails and inputs stand out.
 const WIDGET_BG: egui::Color32 = egui::Color32::from_rgb(0x16, 0x19, 0x1d);
@@ -14,6 +15,13 @@ const WIDGET_BG: egui::Color32 = egui::Color32::from_rgb(0x16, 0x19, 0x1d);
 pub struct LayoutState {
     /// Selected node: palette clicks add there; a selected widget shows its options.
     selected: Option<Vec<usize>>,
+}
+
+#[cfg(test)]
+impl LayoutState {
+    pub fn select(&mut self, path: &[usize]) {
+        self.selected = Some(path.to_vec());
+    }
 }
 
 /// What is being dragged: a node already in the tree, or a new one from the palette.
@@ -299,7 +307,11 @@ fn widget(ui: &mut Ui, value: &mut Value, path: &[usize], siblings: usize, ctx: 
                 ui.add_space(6.0);
                 match (ctx.forms.widget(&name), value.as_object_mut()) {
                     (Some(specs), Some(map)) if !specs.is_empty() => {
-                        fields::form(ui, ("widget", path), specs, map, |_| None);
+                        // Unset look options show the chosen theme's value.
+                        let theme = map.get("theme").cloned();
+                        fields::form(ui, ("widget", path), specs, map, |key| {
+                            look::theme_value(&name, theme.as_ref(), key)
+                        });
                     }
                     (Some(_), _) => {
                         ui.label(muted("No options."));

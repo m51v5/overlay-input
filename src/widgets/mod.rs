@@ -2,6 +2,7 @@
 
 pub mod gamepad;
 pub mod keyboard;
+pub mod look;
 pub mod mouse;
 pub mod mouse_flick;
 pub mod mouse_movement;

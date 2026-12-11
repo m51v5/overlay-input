@@ -70,7 +70,10 @@ pub fn show(ui: &mut Ui, profile: &mut Value, forms: &Forms, host: &HostView) {
             .and_then(Value::as_f64)
             .or_else(|| forms.profile_field("opacity")?.default.as_ref()?.as_f64());
         fields::form(ui, "placement", &forms.profile, map, |key| {
-            (key == "highlight_opacity").then_some(opacity).flatten()
+            (key == "highlight_opacity")
+                .then_some(opacity)
+                .flatten()
+                .map(fields::number)
         });
     });
 }

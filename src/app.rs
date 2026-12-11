@@ -416,6 +416,8 @@ impl App {
     }
 
     fn install_scene(&mut self, scene: Scene) -> Result<()> {
+        // Sprites are keyed by colors and line widths of the old scene; drop them with it.
+        self.glow = GlowCache::default();
         self.scene = Some(scene);
         self.fit_to_display()?;
         self.sync_gamepads();

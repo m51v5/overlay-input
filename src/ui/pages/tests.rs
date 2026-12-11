@@ -151,6 +151,30 @@ fn opening_a_profile_changes_nothing() {
 }
 
 #[test]
+fn widget_forms_with_part_colors_open_unchanged() {
+    let text = r#"
+[layout]
+column = [
+  { widget = "keyboard", theme = "neon", outline_shadow = true, key_colors = { KeyW = { pressed = [255, 0, 0] }, Digit3 = { outline = [0, 255, 0] } } },
+  { widget = "mouse", button_colors = { left = { pressed = [255, 0, 0] } } },
+  { widget = "gamepad", theme = "mono", button_colors = { a = { pressed = [0, 200, 0], label = [0, 0, 0] } } },
+]
+"#;
+    for path in [[0], [1], [2]] {
+        let mut state = AppUi::new();
+        state.page = Page::Profiles;
+        state.layout.select(&path);
+        frames(&mut state, &host(&["colors"]), text, 4);
+        assert!(state.profile.is_some(), "{path:?} loaded");
+        assert!(
+            !state.dirty(),
+            "{path:?}: opening marked it changed: {}",
+            serde_json::to_string(state.profile.as_ref().unwrap()).unwrap()
+        );
+    }
+}
+
+#[test]
 fn every_page_draws() {
     let text = std::fs::read_to_string("assets/profiles/default.toml").unwrap();
     for page in [Page::Home, Page::Profiles, Page::Settings, Page::About] {

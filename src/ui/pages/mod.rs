@@ -6,6 +6,7 @@ mod gradient;
 mod home;
 mod keys;
 mod layout;
+mod parts;
 mod placement;
 mod preview;
 mod profiles;

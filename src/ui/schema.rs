@@ -37,6 +37,8 @@ pub enum FieldKind {
     String,
     Gradient,
     Keys,
+    /// Per-key or per-button colors.
+    Parts,
     Unknown,
 }
 
@@ -61,6 +63,8 @@ pub struct FieldSpec {
     pub optional: bool,
     pub default: Option<Value>,
     pub options: Vec<EnumOption>,
+    /// `Parts`: colors a part can set.
+    pub slots: Vec<String>,
 }
 
 /// Field specs for the profile settings and every widget, in schema order.
@@ -198,6 +202,7 @@ fn describe(key: &str, prop: &Value, root: &Value) -> FieldSpec {
         optional,
         default: prop.get("default").or(node.get("default")).cloned(),
         options: Vec::new(),
+        slots: Vec::new(),
     };
     let t: Vec<&str> = types(&node).into_iter().filter(|t| *t != "null").collect();
     let format = node.get("format").and_then(Value::as_str);
@@ -211,6 +216,22 @@ fn describe(key: &str, prop: &Value, root: &Value) -> FieldSpec {
         FieldKind::Color
     } else if format == Some("key-list") {
         FieldKind::Keys
+    } else if format == Some("part-colors") {
+        let strings = |key: &str| -> Vec<String> {
+            node.get(key)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        };
+        spec.options = strings("x-parts").iter().map(|v| option(v, None)).collect();
+        spec.slots = strings("x-slots");
+        if spec.slots.is_empty() {
+            spec.slots = ["pressed", "outline", "label"].map(str::to_owned).to_vec();
+        }
+        FieldKind::Parts
     } else if let Some(values) = node.get("enum").and_then(Value::as_array) {
         spec.options = values
             .iter()
@@ -300,6 +321,19 @@ mod tests {
         };
         assert_eq!(kind("keyboard", "preset"), FieldKind::Enum);
         assert_eq!(kind("keyboard", "hidden_keys"), FieldKind::Keys);
+        assert_eq!(kind("keyboard", "theme"), FieldKind::Enum);
+        assert_eq!(kind("keyboard", "outline_color"), FieldKind::Color);
+        assert_eq!(kind("keyboard", "key_colors"), FieldKind::Parts);
+        assert_eq!(kind("mouse", "button_colors"), FieldKind::Parts);
+        assert_eq!(kind("gamepad", "theme"), FieldKind::Enum);
+        assert_eq!(kind("gamepad", "outline_shadow"), FieldKind::Boolean);
+        assert_eq!(
+            kind("keyboard", "font_weight"),
+            FieldKind::Enum,
+            "Option<enum>"
+        );
+        assert_eq!(kind("keyboard", "glow"), FieldKind::Boolean);
+        assert_eq!(kind("keyboard", "corner_radius"), FieldKind::Number);
         assert_eq!(kind("mouse", "scroll_color"), FieldKind::Color);
         assert_eq!(kind("mouse-movement", "gradient"), FieldKind::Gradient);
         assert_eq!(kind("mouse-movement", "element_size"), FieldKind::Pair);
