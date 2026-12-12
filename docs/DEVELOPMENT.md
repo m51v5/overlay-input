@@ -38,13 +38,15 @@ This stops a running copy, builds the release exe, and copies it to `dist\Overla
 
 ## Publish a release
 
-Pushing to `main` runs CI when the commit changes what gets built: `src/`, `assets/`, `build.rs`, `Cargo.toml`, `Cargo.lock`, `.cargo/` or `ci.yml` itself. Changes to anything else, like the README or docs, run nothing. Pushing a tag publishes a release. A tag adds a name to a commit and changes no code, so CI doesn't run again for it, and the release workflow doesn't run the tests. Wait for CI before tagging.
+Work happens on `dev`. `main` only changes through pull requests, and releases are tagged there.
+
+CI runs on pull requests into `main` and on pushes to `main` (merges), when they change what gets built: `src/`, `assets/`, `build.rs`, `Cargo.toml`, `Cargo.lock`, `.cargo/` or `ci.yml` itself. Changes to anything else, like the README or docs, run nothing, and nothing runs on `dev`. Pushing a tag publishes a release. A tag adds a name to a commit and changes no code, so CI doesn't run again for it, and the release workflow doesn't run the tests. Wait for CI on `main` before tagging.
 
 Replace `0.2.0` with the new version.
 
-1. Start from an up-to-date `main`, with nothing uncommitted:
+1. Start from an up-to-date `dev`, with nothing uncommitted:
    ```
-   git checkout main
+   git checkout dev
    git pull
    git status
    ```
@@ -58,21 +60,34 @@ Replace `0.2.0` with the new version.
    git commit -m "chore: release v0.2.0"
    git push
    ```
-4. Wait for CI to pass, in the Actions tab or with:
+4. Open a pull request from `dev` into `main`, on GitHub or with:
    ```
-   gh run list --workflow ci.yml --limit 1
+   gh pr create --base main --head dev --title "Release v0.2.0"
    ```
-5. Tag that same commit and push the tag. Don't commit anything in between:
+5. Wait for CI on the pull request, then merge it.
+6. Update `main` and wait for CI on the merge, in the Actions tab or with:
+   ```
+   git checkout main
+   git pull
+   gh run list --workflow ci.yml --branch main --limit 1
+   ```
+7. Tag that merge commit and push the tag. Don't commit anything in between:
    ```
    git tag v0.2.0
    git push origin v0.2.0
    ```
-6. Wait for the Release workflow. It builds the exe, zips it with `LICENSE` and `THIRD_PARTY_LICENSES.txt` as `overlay-input-v0.2.0-windows-x64.zip`, and publishes a GitHub Release.
-7. Write the notes. Generated notes only list merged pull requests, so they're nearly empty for commits pushed straight to `main`. Click **Edit** on the release, or run:
+8. Wait for the Release workflow. It builds the exe, zips it with `LICENSE` and `THIRD_PARTY_LICENSES.txt` as `overlay-input-v0.2.0-windows-x64.zip`, and publishes a GitHub Release.
+9. Write the notes. Generated notes only list the merged pull requests (the `dev` one, plus any from Dependabot or contributors), so they say little. Click **Edit** on the release, or run:
    ```
    gh release edit v0.2.0 --notes-file notes.md
    ```
-8. Download the zip, unzip it into an empty folder, and run it.
+10. Download the zip, unzip it into an empty folder, and run it.
+11. Bring the merge back into `dev`, so the next pull request starts from `main`:
+    ```
+    git checkout dev
+    git merge main
+    git push
+    ```
 
 **If the Release workflow fails,** nothing is published. It stops when:
 
@@ -80,12 +95,14 @@ Replace `0.2.0` with the new version.
 - the tag and the version in `Cargo.toml` differ
 - a dependency's license isn't listed in `about.toml`
 
-Remove the tag, push your fix to `main`, wait for CI if the fix started it, then repeat step 5:
+Remove the tag, commit the fix on `dev`, bring it into `main` with another pull request (steps 4 to 6), then repeat step 7:
 
 ```
 git tag -d v0.2.0
 git push origin --delete v0.2.0
 ```
+
+**Dependabot and contributor pull requests** go straight into `main`, and CI checks them there. After merging one, bring it into `dev` the same way as step 11, so `dev` doesn't fall behind.
 
 **Third-party licenses:** `cargo-about` generates that file from `scripts/licenses/`. A new dependency under a license that isn't listed in `about.toml` stops the release until you've reviewed it and added it. To check before tagging:
 
