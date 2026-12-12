@@ -1,5 +1,9 @@
 //! What the window's UI sees of the overlay (`HostView`) and asks it to do (`Command`), plus profile file rules.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::SystemTime;
+
 use serde_json::Value;
 use tiny_skia::Pixmap;
 
@@ -9,8 +13,15 @@ use crate::settings::Display;
 /// Overlay state the UI shows.
 pub struct HostView {
     pub version: &'static str,
-    /// Profile names (file stems), sorted like the tray.
+    pub profiles_dir: PathBuf,
+    /// Profile names (file stems), sorted by name.
     pub profiles: Vec<String>,
+    /// When each profile file last changed, by name.
+    pub modified: HashMap<String, SystemTime>,
+    /// Pinned profile names, in pin order.
+    pub pinned: Vec<String>,
+    /// Profile names, most recently shown first.
+    pub recent: Vec<String>,
     pub active: Option<String>,
     /// An unsaved profile is on the overlay.
     pub previewing: bool,
@@ -65,6 +76,11 @@ pub enum Command {
     SetHideFromCapture(bool),
     SetShowWindowAtStart(bool),
     SetStartWithWindows(bool),
+    /// Pin or unpin a profile.
+    SetPinned {
+        name: String,
+        pinned: bool,
+    },
     OpenProfilesFolder,
     OpenLogsFolder,
 }
@@ -73,7 +89,11 @@ pub enum Command {
 pub enum Reply {
     Done,
     Profile(Value),
-    Image(Pixmap),
+    /// A render and each widget's box in it (x, y, w, h, image px), in layout order.
+    Image {
+        pixmap: Pixmap,
+        rects: Vec<[f32; 4]>,
+    },
 }
 
 pub type Outcome = Result<Reply, String>;

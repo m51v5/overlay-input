@@ -71,6 +71,18 @@ impl Scene {
         self.widgets.iter().any(|w| w.is_animating(now))
     }
 
+    /// Each widget's box (x, y, w, h) in logical px, in layout order.
+    pub fn widget_rects(&self) -> Vec<[f32; 4]> {
+        self.widgets
+            .iter()
+            .zip(&self.origins)
+            .map(|(w, &(x, y))| {
+                let (wd, ht) = w.size();
+                [x, y, wd, ht]
+            })
+            .collect()
+    }
+
     pub fn draw(&self, canvas: &mut Canvas, now: Instant) {
         for (widget, origin) in self.widgets.iter().zip(&self.origins) {
             widget.draw(canvas, *origin, now);

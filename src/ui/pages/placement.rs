@@ -1,10 +1,10 @@
-//! Placement card: anchor on a mini screen, monitor, and the profile's own settings.
+//! Placement: anchor on a mini screen, monitor, and the profile's own settings.
 
 use egui::epaint::StrokeKind;
 use egui::{Rect, Sense, Stroke, Ui, pos2, vec2};
 use serde_json::Value;
 
-use super::{BLUE, BORDER, MUTED, PANEL_2, card, fields, muted};
+use super::{BLUE, BORDER, MUTED, PANEL_2, fields, muted};
 use crate::ui::host::HostView;
 use crate::ui::schema::Forms;
 
@@ -18,13 +18,11 @@ const ANCHORS: [(&str, f32, f32); 5] = [
 
 pub fn show(ui: &mut Ui, profile: &mut Value, forms: &Forms, host: &HostView) {
     let Some(map) = profile.as_object_mut() else {
-        card(ui, "Placement", |ui| {
-            ui.label(muted("This profile is not a table."))
-        });
+        ui.label(muted("This profile is not a table."));
         return;
     };
-    card(ui, "Placement", |ui| {
-        ui.horizontal_top(|ui| {
+    {
+        ui.vertical(|ui| {
             ui.vertical(|ui| {
                 ui.label(muted("Anchor"));
                 let current = map
@@ -35,7 +33,7 @@ pub fn show(ui: &mut Ui, profile: &mut Value, forms: &Forms, host: &HostView) {
                     map.insert("anchor".into(), anchor.into());
                 }
             });
-            ui.add_space(24.0);
+            ui.add_space(8.0);
             ui.vertical(|ui| {
                 ui.label(muted("Monitor"));
                 let current = map.get("monitor").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -49,7 +47,7 @@ pub fn show(ui: &mut Ui, profile: &mut Value, forms: &Forms, host: &HostView) {
                     None => format!("#{i} (not connected: falls back to primary)"),
                 };
                 egui::ComboBox::from_id_salt("monitor")
-                    .width(240.0)
+                    .width(260.0)
                     .selected_text(label(current))
                     .show_ui(ui, |ui| {
                         for m in &host.monitors {
@@ -70,9 +68,12 @@ pub fn show(ui: &mut Ui, profile: &mut Value, forms: &Forms, host: &HostView) {
             .and_then(Value::as_f64)
             .or_else(|| forms.profile_field("opacity")?.default.as_ref()?.as_f64());
         fields::form(ui, "placement", &forms.profile, map, |key| {
-            (key == "highlight_opacity").then_some(opacity).flatten()
+            (key == "highlight_opacity")
+                .then_some(opacity)
+                .flatten()
+                .map(fields::number)
         });
-    });
+    }
 }
 
 /// Corners and center on a mini screen with a taskbar; returns the clicked anchor.

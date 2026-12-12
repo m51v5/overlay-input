@@ -18,6 +18,16 @@ fn layout(preset: Preset) -> &'static KeyLayout {
     }
 }
 
+/// `(name, label)` of every key in a preset (`"default"` or `"full"`), in layout order.
+pub fn names(preset: &str) -> Vec<(String, String)> {
+    let preset: Preset = serde_json::from_value(preset.into()).unwrap_or_default();
+    layout(preset)
+        .keys
+        .iter()
+        .map(|k| (k.name.clone(), k.label.clone()))
+        .collect()
+}
+
 /// Toggles names in `hidden` (which may also hold keys of the other preset); true when changed.
 pub fn picker(ui: &mut Ui, preset: &str, hidden: &mut Vec<String>) -> bool {
     let preset: Preset = serde_json::from_value(preset.into()).unwrap_or_default();

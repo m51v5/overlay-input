@@ -1,4 +1,5 @@
-//! Test helper: renders a widget on black to `target/snapshots/<name>.png` (`SNAPSHOT_SCALE` env, default 1).
+//! Test helper: renders a widget to `target/snapshots/<name>.png` (`SNAPSHOT_SCALE` env, default 1;
+//! `SNAPSHOT_BG=white` for a light background, default black).
 
 use std::time::Instant;
 
@@ -14,7 +15,8 @@ pub fn render_snapshot(widget: &mut dyn Widget, name: &str, now: Instant) {
         .unwrap_or(1.0);
     let (w, h) = widget.size();
     let mut pixmap = Pixmap::new((w * scale).ceil() as u32, (h * scale).ceil() as u32).unwrap();
-    pixmap.fill(Color::BLACK);
+    let light = std::env::var("SNAPSHOT_BG").is_ok_and(|bg| bg == "white");
+    pixmap.fill(if light { Color::WHITE } else { Color::BLACK });
     let mut glow = GlowCache::default();
     let mut canvas = Canvas {
         pixmap: &mut pixmap,

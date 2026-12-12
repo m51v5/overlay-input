@@ -1,31 +1,32 @@
-//! Gamepad widget (Xbox, DualSense): buttons glow while held and fade on release,
-//! sticks move, triggers fill and sink, D-pad segments appear while pressed.
+//! Gamepad widget (Xbox, DualSense): buttons fill and glow while held and fade on release,
+//! sticks move, triggers fill and sink, D-pad segments appear while pressed; colors per theme and button.
 
 use std::cell::RefCell;
-use std::time::{Duration, Instant};
+use std::collections::BTreeMap;
+use std::time::Instant;
 
 use anyhow::Result;
 use serde::Deserialize;
 use tiny_skia::{Color, FillRule, Mask, Path, Transform};
 
+use super::look::{self, Kind, Look, PartColors, Theme, color, over, overrides};
 use super::{Canvas, StaticLayer, Widget};
 use crate::input::InputEvent;
 use crate::input::gamepad::{GamepadState, PadEvent, PadId, PadSource, buttons as b};
 use crate::render::glow::GlowCache;
-use crate::render::rgb;
 use crate::render::svg::{self, SvgShape};
 
 const XBOX_SVG: &str = include_str!("../../assets/widgets/gamepad-xbox.svg");
 const DUALSENSE_SVG: &str = include_str!("../../assets/widgets/gamepad-dualsense.svg");
 const MARGIN: f32 = 10.0; // body > div margin
-const PRESSED: u32 = 0x2DA026;
-const PRESSED_RGB: [u8; 3] = [0x2D, 0xA0, 0x26];
-const RELEASED: u32 = 0x96CF13;
-const RELEASE_FADE: Duration = Duration::from_millis(250);
 const GLOW_STD_DEV: f32 = 10.0; // svg units
 const TRIGGER_SHIFT: f32 = 60.0; // svg units (triggerShiftFactor)
 /// Stick deflection below this shows no tint (rest noise).
 const STICK_DEADZONE: f32 = 0.12;
+/// `button_colors` names.
+const PARTS: [&str; 13] = [
+    "a", "b", "x", "y", "lb", "rb", "lt", "rt", "back", "start", "l3", "r3", "dpad",
+];
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields, default)]
@@ -43,6 +44,47 @@ pub struct GamepadOptions {
     /// Stick tint color; differs from the click green so a push never looks like L3/R3.
     #[schemars(extend("format" = "color"))]
     pub stick_color: [u8; 3],
+    /// Colors to start from; the options below override single values.
+    pub theme: Theme,
+    /// Lines of the controller.
+    #[schemars(extend("format" = "color"))]
+    pub outline_color: Option<[u8; 3]>,
+    /// Line width, times the drawing's.
+    #[schemars(range(min = 0.5, max = 3.0))]
+    pub outline_scale: Option<f32>,
+    /// Dark edge around the lines, so they stay readable on light backgrounds.
+    pub outline_shadow: Option<bool>,
+    #[schemars(extend("format" = "color"))]
+    pub shadow_color: Option<[u8; 3]>,
+    /// Letters and symbols on the buttons.
+    #[schemars(extend("format" = "color"))]
+    pub label_color: Option<[u8; 3]>,
+    /// Inside of buttons that aren't pressed.
+    #[schemars(extend("format" = "color"))]
+    pub fill_color: Option<[u8; 3]>,
+    /// 0 leaves buttons see-through.
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub fill_opacity: Option<f32>,
+    /// Inside of held buttons and pulled triggers.
+    #[schemars(extend("format" = "color"))]
+    pub pressed_color: Option<[u8; 3]>,
+    /// Color that fades out after a button is let go.
+    #[schemars(extend("format" = "color"))]
+    pub release_color: Option<[u8; 3]>,
+    /// How long the release color takes to fade; 0 turns it off.
+    #[schemars(range(min = 0.0, max = 3000.0))]
+    pub release_fade_ms: Option<u64>,
+    /// Glow around held buttons.
+    pub glow: Option<bool>,
+    #[schemars(extend("format" = "color"))]
+    pub glow_color: Option<[u8; 3]>,
+    /// Colors of single buttons: `{ a = { pressed = [0, 200, 0], outline = [...], label = [...] } }`.
+    /// Names are Xbox's; on a DualSense, `a` is Cross, `b` Circle, `x` Square, `y` Triangle.
+    #[schemars(extend(
+        "format" = "part-colors",
+        "x-parts" = ["a", "b", "x", "y", "lb", "rb", "lt", "rt", "back", "start", "l3", "r3", "dpad"]
+    ))]
+    pub button_colors: BTreeMap<String, PartColors>,
 }
 
 impl Default for GamepadOptions {
@@ -54,7 +96,45 @@ impl Default for GamepadOptions {
             width: 1000.0,
             stick_highlight: true,
             stick_color: [35, 173, 255], // same blue as the keyboard glow / mouse scroll
+            theme: Theme::Classic,
+            outline_color: None,
+            outline_scale: None,
+            outline_shadow: None,
+            shadow_color: None,
+            label_color: None,
+            fill_color: None,
+            fill_opacity: None,
+            pressed_color: None,
+            release_color: None,
+            release_fade_ms: None,
+            glow: None,
+            glow_color: None,
+            button_colors: BTreeMap::new(),
         }
+    }
+}
+
+impl GamepadOptions {
+    /// The theme's look with the set options on top.
+    pub fn look(&self) -> Look {
+        let mut look = self.theme.look(Kind::Art);
+        overrides!(
+            look,
+            self,
+            outline_color,
+            outline_scale,
+            outline_shadow,
+            shadow_color,
+            label_color,
+            fill_color,
+            fill_opacity,
+            pressed_color,
+            release_color,
+            release_fade_ms,
+            glow,
+            glow_color,
+        );
+        look.clamped()
     }
 }
 
@@ -124,12 +204,47 @@ enum Part {
     Clip,
 }
 
+impl Part {
+    /// `button_colors` name of the part.
+    fn name(&self) -> Option<&'static str> {
+        Some(match *self {
+            Part::Button(bit) => match bit {
+                b::A => "a",
+                b::B => "b",
+                b::X => "x",
+                b::Y => "y",
+                b::LB => "lb",
+                b::RB => "rb",
+                b::BACK => "back",
+                b::START => "start",
+                b::L3 => "l3",
+                b::R3 => "r3",
+                b::DPAD_UP | b::DPAD_DOWN | b::DPAD_LEFT | b::DPAD_RIGHT => "dpad",
+                _ => return None,
+            },
+            Part::Trigger(Side::Left) => "lt",
+            Part::Trigger(Side::Right) => "rt",
+            Part::Segment(_) => "dpad",
+            Part::Static | Part::Clip => return None,
+        })
+    }
+}
+
 struct Shape {
     svg: SvgShape,
     part: Part,
     stick: Option<Side>,
     /// Run of consecutive non-moving static parts this one is cached in (drawn as one layer, in order).
     band: Option<usize>,
+    /// The part's own colors from `button_colors`.
+    colors: PartColors,
+}
+
+impl Shape {
+    /// Moves while drawn (stick, trigger) or shows only while pressed (Xbox D-pad segment).
+    fn moves(&self) -> bool {
+        self.stick.is_some() || matches!(self.part, Part::Trigger(_) | Part::Segment(_))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -155,11 +270,16 @@ pub struct GamepadWidget {
     masks: RefCell<Option<(MaskKey, [Option<Mask>; 2])>>,
     /// One cached layer per band of static parts.
     bands: Vec<StaticLayer>,
+    look: Look,
+    /// Shadow of every part that stays put.
+    shadow: StaticLayer,
 }
 
 impl GamepadWidget {
     pub fn new(options: GamepadOptions) -> Result<Self> {
         anyhow::ensure!(options.width > 0.0, "width must be > 0");
+        look::check_parts(&options.button_colors, &PARTS, "button_colors")?;
+        let look = options.look();
         let (source, table, stick_shift) = match options.style {
             Style::Xbox => (XBOX_SVG, XBOX_BUTTONS, 14.0),
             Style::Dualsense => (DUALSENSE_SVG, DUALSENSE_BUTTONS, 20.0),
@@ -168,7 +288,7 @@ impl GamepadWidget {
 
         let mut clips = [None, None];
         let mut shapes = Vec::with_capacity(image.shapes.len());
-        for shape in image.shapes {
+        for mut shape in image.shapes {
             let side_of = |left: &str, right: &str| {
                 if shape.has_id(left) {
                     Some(Side::Left)
@@ -194,11 +314,23 @@ impl GamepadWidget {
             } else {
                 Part::Static
             };
+            let colors = part
+                .name()
+                .and_then(|name| options.button_colors.get(name))
+                .copied()
+                .unwrap_or_default();
+            look::recolor(
+                &mut shape,
+                colors.outline.unwrap_or(look.outline_color),
+                colors.label.unwrap_or(look.label_color),
+                look.outline_scale,
+            );
             shapes.push(Shape {
                 svg: shape,
                 part,
                 stick,
                 band: None,
+                colors,
             });
         }
         let bands = assign_bands(&mut shapes);
@@ -216,7 +348,40 @@ impl GamepadWidget {
             segments: [Press::Idle; 8],
             masks: RefCell::new(None),
             bands: (0..bands).map(|_| StaticLayer::default()).collect(),
+            look,
+            shadow: StaticLayer::default(),
         })
+    }
+
+    /// Linear 0..=1 progress of a release fade that started at `start`.
+    fn progress(&self, now: Instant, start: Instant) -> f32 {
+        let fade = self.look.release_fade_ms as f32 / 1000.0;
+        if fade <= 0.0 {
+            return 1.0;
+        }
+        (now.saturating_duration_since(start).as_secs_f32() / fade).min(1.0)
+    }
+
+    fn fading(&self, p: Press, now: Instant) -> bool {
+        matches!(p, Press::Released(t) if self.progress(now, t) < 1.0)
+    }
+
+    fn idle_fill(&self) -> Option<Color> {
+        let look = &self.look;
+        (look.fill_opacity > 0.0).then(|| color(look.fill_color, look.fill_opacity))
+    }
+
+    fn pressed(&self, colors: PartColors) -> [u8; 3] {
+        colors.pressed.unwrap_or(self.look.pressed_color)
+    }
+
+    /// Release fade of a part at `p` progress, over `under`.
+    fn faded(&self, colors: PartColors, p: f32, under: Option<Color>) -> Option<Color> {
+        let rgb = colors.pressed.unwrap_or(self.look.release_color);
+        (p < 1.0)
+            .then(|| color(rgb, 1.0 - p))
+            .map(|fade| under.map_or(fade, |under| over(fade, under)))
+            .or(under)
     }
 
     fn accepts(&self, pad: PadId) -> bool {
@@ -234,11 +399,11 @@ impl GamepadWidget {
         if old == new {
             return false;
         }
-        for bit in 0..16 {
+        for (bit, button) in self.buttons.iter_mut().enumerate() {
             let m = 1u16 << bit;
             match (old.buttons & m != 0, new.buttons & m != 0) {
-                (false, true) => self.buttons[bit] = Press::Held,
-                (true, false) => self.buttons[bit] = Press::Released(now),
+                (false, true) => *button = Press::Held,
+                (true, false) => *button = Press::Released(now),
                 _ => {}
             }
         }
@@ -290,25 +455,29 @@ impl GamepadWidget {
         ((magnitude - STICK_DEADZONE) / (1.0 - STICK_DEADZONE)).clamp(0.0, 1.0)
     }
 
-    /// Fill for a button shape: click green, release fade, else the stick-push tint (for L3/R3 caps).
-    fn button_fill(&self, bit: u16, now: Instant) -> Option<Color> {
+    /// Fill for a button shape: pressed, release fade, else the stick-push tint (for L3/R3 caps) over `idle`.
+    fn button_fill(
+        &self,
+        bit: u16,
+        colors: PartColors,
+        idle: Option<Color>,
+        now: Instant,
+    ) -> Option<Color> {
         let side = match bit {
             b::L3 => Some(Side::Left),
             b::R3 => Some(Side::Right),
             _ => None,
         };
         let tint = side.map_or(0.0, |side| self.stick_tint(side));
-        let [r, g, bl] = self.options.stick_color;
-        let pushed =
-            (tint > 0.0).then(|| Color::from_rgba8(r, g, bl, (tint * 255.0).round() as u8));
+        let pushed = (tint > 0.0)
+            .then(|| color(self.options.stick_color, tint))
+            .map(|push| idle.map_or(push, |idle| over(push, idle)))
+            .or(idle);
         match self.button(bit) {
             Press::Idle => pushed,
-            Press::Held => Some(rgb(PRESSED, 1.0)),
+            Press::Held => Some(color(self.pressed(colors), 1.0)),
             // Only the opacity fades; once the fade ends the push tint shows again.
-            Press::Released(t) => {
-                let p = progress(now, t);
-                (p < 1.0).then(|| rgb(RELEASED, 1.0 - p)).or(pushed)
-            }
+            Press::Released(t) => self.faded(colors, self.progress(now, t), pushed),
         }
     }
 
@@ -347,21 +516,78 @@ impl GamepadWidget {
         f(masks.and_then(|m| m[side as usize].as_ref()))
     }
 
-    fn glow(&self, canvas: &mut Canvas, index: usize, origin: (f32, f32), shift: (f32, f32)) {
+    /// Dark edges under everything: cached for parts that stay put, sprites for sticks, triggers and lit D-pad segments.
+    fn draw_shadow(&self, canvas: &mut Canvas, origin: (f32, f32), base: Transform, now: Instant) {
         let s = canvas.scale;
+        let rgb = self.look.shadow_color;
+        self.shadow
+            .blit(canvas.pixmap, self.size, origin, s, |layer, ts| {
+                let still = self
+                    .shapes
+                    .iter()
+                    .filter(|p| !p.moves() && !matches!(p.part, Part::Clip))
+                    .map(|p| &p.svg);
+                look::draw_shadow_lines(layer, ts, still);
+                look::make_shadow(layer, s, rgb);
+            });
+        let (w, h) = (canvas.pixmap.width(), canvas.pixmap.height());
+        for (index, shape) in self.shapes.iter().enumerate().filter(|(_, p)| p.moves()) {
+            let (shift, opacity, trigger) = match shape.part {
+                Part::Trigger(side) => (
+                    (0.0, self.trigger(side) * TRIGGER_SHIFT * self.unit),
+                    1.0,
+                    Some(side),
+                ),
+                Part::Segment(i) => match self.segments[i] {
+                    Press::Idle => continue,
+                    Press::Held => ((0.0, 0.0), 1.0, None),
+                    Press::Released(t) => {
+                        let p = self.progress(now, t);
+                        if p >= 1.0 {
+                            continue;
+                        }
+                        ((0.0, 0.0), 1.0 - p, None)
+                    }
+                },
+                _ => (
+                    shape
+                        .stick
+                        .map_or((0.0, 0.0), |side| self.stick_offset(side)),
+                    1.0,
+                    None,
+                ),
+            };
+            let key = format!(
+                "pad-{:?}-{}-{}-shadow-{index}-{rgb:?}",
+                self.options.style, self.options.width, self.look.outline_scale
+            );
+            let sprite = canvas
+                .glow
+                .sprite(&key, s, || look::shadow_sprite(&[&shape.svg], s, rgb));
+            let (x, y) = ((origin.0 + shift.0) * s, (origin.1 + shift.1) * s);
+            match trigger {
+                Some(side) => self.with_clip(side, w, h, base, |mask| {
+                    look::blit_masked(canvas.pixmap, sprite, x, y, opacity, mask)
+                }),
+                None => look::blit_masked(canvas.pixmap, sprite, x, y, opacity, None),
+            }
+        }
+    }
+
+    fn glow(&self, canvas: &mut Canvas, index: usize, origin: (f32, f32), shift: (f32, f32)) {
+        if !self.look.glow {
+            return;
+        }
+        let s = canvas.scale;
+        let shape = &self.shapes[index];
+        let rgb = shape.colors.pressed.unwrap_or(self.look.glow_color);
         let key = format!(
-            "pad-{:?}-{}-glow-{index}",
-            self.options.style, self.options.width
+            "pad-{:?}-{}-{}-glow-{index}-{rgb:?}",
+            self.options.style, self.options.width, self.look.outline_scale
         );
         let (layer, glow) = canvas.highlight_and_glow();
         let sprite = glow.sprite(&key, s, || {
-            svg::glow_sprite(
-                &[&self.shapes[index].svg],
-                PRESSED_RGB,
-                GLOW_STD_DEV,
-                self.unit,
-                s,
-            )
+            svg::glow_sprite(&[&shape.svg], rgb, GLOW_STD_DEV, self.unit, s)
         });
         GlowCache::blit(
             layer,
@@ -415,14 +641,6 @@ fn dpad_index(buttons: u16) -> Option<usize> {
     }
 }
 
-fn progress(now: Instant, start: Instant) -> f32 {
-    (now.saturating_duration_since(start).as_secs_f32() / RELEASE_FADE.as_secs_f32()).min(1.0)
-}
-
-fn fading(p: Press, now: Instant) -> bool {
-    matches!(p, Press::Released(t) if now.saturating_duration_since(t) < RELEASE_FADE)
-}
-
 impl Widget for GamepadWidget {
     fn size(&self) -> (f32, f32) {
         self.size
@@ -471,12 +689,15 @@ impl Widget for GamepadWidget {
         self.buttons
             .iter()
             .chain(&self.segments)
-            .any(|p| fading(*p, now))
+            .any(|p| self.fading(*p, now))
     }
 
     fn draw(&self, canvas: &mut Canvas, origin: (f32, f32), now: Instant) {
         let s = canvas.scale;
         let base = Transform::from_row(s, 0.0, 0.0, s, origin.0 * s, origin.1 * s);
+        if self.look.outline_shadow {
+            self.draw_shadow(canvas, origin, base, now);
+        }
 
         let mut next_band = 0;
         for (index, shape) in self.shapes.iter().enumerate() {
@@ -503,26 +724,30 @@ impl Widget for GamepadWidget {
                     if matches!(self.button(bit), Press::Held) {
                         self.glow(canvas, index, origin, shift);
                     }
-                    let fill = self.button_fill(bit, now);
+                    // Letters and symbols keep their own color; only the button's inside takes the idle fill.
+                    let idle = self.idle_fill().filter(|_| shape.svg.fill.is_none());
+                    let fill = self.button_fill(bit, shape.colors, idle, now);
                     canvas.draw_svg(&shape.svg, ts, fill, None);
                 }
                 Part::Segment(i) => match self.segments[i] {
                     Press::Idle => {}
                     Press::Held => {
                         self.glow(canvas, index, origin, shift);
+                        let fill = color(self.pressed(shape.colors), 1.0);
                         shape
                             .svg
-                            .draw(canvas.highlight(), ts, 1.0, Some(rgb(PRESSED, 1.0)), None);
+                            .draw(canvas.highlight(), ts, 1.0, Some(fill), None);
                     }
                     // Segments fade as a whole (outline too), then disappear.
                     Press::Released(t) => {
-                        let p = progress(now, t);
+                        let p = self.progress(now, t);
                         if p < 1.0 {
+                            let rgb = shape.colors.pressed.unwrap_or(self.look.release_color);
                             shape.svg.draw(
                                 canvas.highlight(),
                                 ts,
                                 1.0 - p,
-                                Some(rgb(RELEASED, 1.0)),
+                                Some(color(rgb, 1.0)),
                                 None,
                             );
                         }
@@ -531,7 +756,8 @@ impl Widget for GamepadWidget {
                 Part::Trigger(side) => {
                     let value = self.trigger(side);
                     let sunk = base.pre_translate(0.0, value * TRIGGER_SHIFT * self.unit);
-                    let fill: Color = rgb(PRESSED, value);
+                    let pulled = color(self.pressed(shape.colors), value);
+                    let fill = self.idle_fill().map_or(pulled, |idle| over(pulled, idle));
                     let (w, h) = (canvas.pixmap.width(), canvas.pixmap.height());
                     self.with_clip(side, w, h, base, |mask| {
                         canvas.draw_svg(&shape.svg, sunk, Some(fill), mask);
@@ -544,6 +770,8 @@ impl Widget for GamepadWidget {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::widgets::snapshot::render_snapshot;
 
@@ -726,9 +954,12 @@ mod tests {
         w.on_input(&pad(clicked, PadSource::XInput), t0);
         w.on_input(&pad(pushed, PadSource::XInput), at(100));
         let blue = |c: Option<Color>| c.is_some_and(|c| c.blue() > 0.9 && c.green() < 0.8);
-        assert!(!blue(w.button_fill(b::L3, at(150))), "release fade first");
         assert!(
-            blue(w.button_fill(b::L3, at(400))),
+            !blue(w.button_fill(b::L3, PartColors::default(), None, at(150))),
+            "release fade first"
+        );
+        assert!(
+            blue(w.button_fill(b::L3, PartColors::default(), None, at(400))),
             "tint back after the fade"
         );
     }
@@ -789,6 +1020,147 @@ mod tests {
         };
         push.on_input(&pad(state, PadSource::XInput), now);
         render_snapshot(&mut push, "gamepad-xbox-stick-push", now);
+
+        // The feature request: Xbox button colors, a dark edge on light ground.
+        for (style, name) in [
+            (Style::Xbox, "gamepad-xbox-colors"),
+            (Style::Dualsense, "gamepad-dualsense-colors"),
+        ] {
+            let mut w = GamepadWidget::new(GamepadOptions {
+                style,
+                width: 500.0,
+                outline_shadow: Some(true),
+                button_colors: xbox_colors(),
+                ..Default::default()
+            })
+            .unwrap();
+            let state = GamepadState {
+                buttons: b::A | b::B | b::DPAD_LEFT,
+                left_stick: (0.6, -0.4),
+                right_trigger: 0.7,
+                ..Default::default()
+            };
+            w.on_input(&pad(state, PadSource::XInput), now);
+            render_snapshot(&mut w, name, now);
+        }
+    }
+
+    fn xbox_colors() -> BTreeMap<String, PartColors> {
+        [
+            ("a", [60, 180, 75]),
+            ("b", [230, 25, 75]),
+            ("x", [67, 99, 216]),
+            ("y", [255, 225, 25]),
+        ]
+        .into_iter()
+        .map(|(name, rgb)| {
+            (
+                name.to_owned(),
+                PartColors {
+                    pressed: Some(rgb),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect()
+    }
+
+    #[test]
+    fn button_colors_reach_their_parts() {
+        let mut colors = xbox_colors();
+        colors.insert(
+            "dpad".to_owned(),
+            PartColors {
+                outline: Some([1, 2, 3]),
+                ..Default::default()
+            },
+        );
+        for style in [Style::Xbox, Style::Dualsense] {
+            let w = GamepadWidget::new(GamepadOptions {
+                style,
+                button_colors: colors.clone(),
+                ..Default::default()
+            })
+            .unwrap();
+            let a = w
+                .shapes
+                .iter()
+                .find(|s| matches!(s.part, Part::Button(b::A)))
+                .unwrap();
+            assert_eq!(a.colors.pressed, Some([60, 180, 75]), "{style:?}");
+            let dpad = w
+                .shapes
+                .iter()
+                .find(|s| s.part.name() == Some("dpad") && s.svg.stroke.is_some())
+                .unwrap();
+            let (c, _) = dpad.svg.stroke.as_ref().unwrap();
+            assert_eq!(
+                (c.red(), c.green(), c.blue()),
+                (1.0 / 255.0, 2.0 / 255.0, 3.0 / 255.0),
+                "{style:?}: own outline"
+            );
+        }
+        let bad = GamepadWidget::new(GamepadOptions {
+            button_colors: [("cross".to_owned(), PartColors::default())].into(),
+            ..Default::default()
+        });
+        assert!(bad.err().unwrap().to_string().contains("cross"));
+    }
+
+    #[test]
+    fn theme_recolors_lines_and_labels() {
+        let w = GamepadWidget::new(GamepadOptions {
+            outline_color: Some([0, 0, 0]),
+            label_color: Some([255, 0, 0]),
+            outline_scale: Some(2.0),
+            ..Default::default()
+        })
+        .unwrap();
+        let plain = GamepadWidget::new(GamepadOptions::default()).unwrap();
+        let white = |c: &Color| c.red() == 1.0 && c.green() == 1.0 && c.blue() == 1.0;
+        assert!(
+            !w.shapes
+                .iter()
+                .any(|s| s.svg.stroke.as_ref().is_some_and(|(c, _)| white(c))),
+            "no white lines left"
+        );
+        assert!(
+            w.shapes.iter().any(|s| s
+                .svg
+                .fill
+                .is_some_and(|c| c.red() == 1.0 && c.green() == 0.0)),
+            "labels red"
+        );
+        let width = |w: &GamepadWidget| {
+            w.shapes
+                .iter()
+                .find_map(|s| s.svg.stroke.as_ref().map(|(_, st)| st.width))
+                .unwrap()
+        };
+        assert_eq!(width(&w), 2.0 * width(&plain));
+    }
+
+    #[test]
+    fn idle_fill_skips_labels_and_fade_time_counts() {
+        let mut w = GamepadWidget::new(GamepadOptions {
+            fill_opacity: Some(0.5),
+            release_fade_ms: Some(1000),
+            ..Default::default()
+        })
+        .unwrap();
+        let now = Instant::now();
+        let idle = w.idle_fill();
+        assert_eq!(idle.unwrap().alpha(), 0.5);
+        let a = PartColors::default();
+        assert_eq!(w.button_fill(b::A, a, idle, now), idle);
+        let down = GamepadState {
+            buttons: b::A,
+            ..Default::default()
+        };
+        w.on_input(&pad(down, PadSource::XInput), now);
+        w.on_input(&pad(GamepadState::default(), PadSource::XInput), now);
+        assert!(w.is_animating(now + Duration::from_millis(900)));
+        assert!(!w.is_animating(now + Duration::from_millis(1000)));
     }
 }
 

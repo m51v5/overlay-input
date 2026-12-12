@@ -25,13 +25,14 @@ Overlay Input is a transparent, click-through overlay for Windows. It's a single
 - **Widgets:** keyboard, mouse, mouse movement ring, mouse speed, flick indicator, Xbox and DualSense gamepads.
 - **Works in games:** reads input while the game has focus. No input hooks, no injection.
 - **Stays out of the way:** always on top, with no background, and clicks go straight through it. Opacity is adjustable, separately for outlines and for what you press.
-- **Profiles:** arrange widgets by drag and drop with a live preview, or edit a small TOML file. Saved changes apply at once.
+- **Themes and colors:** seven themes for the keyboard, mouse and gamepad, your own colors for outlines, labels, presses and glow, single keys and buttons in their own colors, and an outline shadow for bright backgrounds.
+- **Profiles:** browse them as cards with previews, pin your favorites, and edit one with a layers list, a live stage you click to select, and settings beside it. Or edit a small TOML file. Saved changes apply at once.
 - **Ready for OBS:** show it on screen, in a window for a color key, or on screen but left out of recordings.
 - **Light:** about 8 MB on disk, about 30 MB of RAM, and no CPU use while nothing changes. The app window is a separate process of about 90 MB that exists only while it's open.
 
 | Home | Profiles |
 |---|---|
-| ![Home page: where the overlay shows, and its profile](docs/images/home.png) | ![Profiles page: placement, layout and live previews](docs/images/profiles.png) |
+| ![Home page: the profile on the overlay, where it shows, and recent profiles](docs/images/home.png) | ![Profile editor: layers, the stage and a widget's colors](docs/images/profiles.png) |
 
 ---
 
@@ -55,7 +56,7 @@ Unzip it into its own folder and run `overlay_input.exe`.
 
 1. Start `overlay_input.exe`. The overlay appears at the bottom left, and the app window opens on the first run.
 2. On **Home**, choose where the overlay shows and which profile it uses.
-3. On **Profiles**, move it, resize it, and pick its widgets. Press **Save** when you're done.
+3. On **Profiles**, open a profile to move it, resize it, pick its widgets and their colors. Press **Save** when you're done.
 4. Close the window. The overlay keeps running in the tray: double-click the tray icon to reopen the window, and press `Ctrl+Alt+F12` to hide or show the overlay.
 
 ---

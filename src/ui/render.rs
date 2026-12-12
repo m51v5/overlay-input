@@ -23,6 +23,21 @@ pub fn render_pixmap(scene: &mut Scene, dpi: f32, sample: bool) -> Result<Pixmap
     if sample {
         feed_sample(scene, now);
     }
+    draw(scene, dpi, now)
+}
+
+/// Each widget's box in the image `render_pixmap` makes at `dpi`, in layout order.
+pub fn widget_rects(scene: &Scene, dpi: f32) -> Vec<[f32; 4]> {
+    let k = dpi * scene.scale;
+    scene
+        .widget_rects()
+        .into_iter()
+        .map(|r| r.map(|v| v * k))
+        .collect()
+}
+
+/// Draws whatever input `scene` has seen.
+pub fn draw(scene: &mut Scene, dpi: f32, now: Instant) -> Result<Pixmap> {
     let scale = dpi * scene.scale;
     let (w, h) = scene.size;
     let alloc = || {
@@ -50,6 +65,64 @@ pub fn render_pixmap(scene: &mut Scene, dpi: f32, sample: bool) -> Result<Pixmap
         pixmap = frame;
     }
     Ok(pixmap)
+}
+
+/// One frame of a short loop of input, for a live preview: `phase` picks which keys, buttons and
+/// stick direction are held, so successive phases look like someone playing.
+pub fn feed_live(scene: &mut Scene, now: Instant, phase: u32) {
+    let keys = [
+        [KeyCode::KeyW, KeyCode::Space],
+        [KeyCode::KeyA, KeyCode::ShiftLeft],
+        [KeyCode::KeyS, KeyCode::KeyQ],
+        [KeyCode::KeyD, KeyCode::KeyE],
+    ][phase as usize % 4];
+    let mut events: Vec<InputEvent> = keys
+        .iter()
+        .map(|&key| InputEvent::Key { key, pressed: true })
+        .collect();
+    events.push(InputEvent::MouseButton {
+        button: if phase.is_multiple_of(2) {
+            MouseButton::Left
+        } else {
+            MouseButton::Right
+        },
+        pressed: true,
+    });
+    let angle = phase as f32 * 0.9;
+    let pad = GamepadState {
+        buttons: [buttons::A, buttons::B, buttons::X, buttons::Y][phase as usize % 4]
+            | if phase.is_multiple_of(3) {
+                buttons::RB
+            } else {
+                0
+            },
+        left_stick: (angle.cos() * 0.9, angle.sin() * 0.9),
+        right_stick: (0.0, 0.0),
+        left_trigger: 0.0,
+        right_trigger: if phase.is_multiple_of(2) { 0.8 } else { 0.0 },
+    };
+    let pads = (0..4)
+        .map(|index| (PadSource::XInput, index))
+        .chain([(PadSource::DualSense, 0)]);
+    events.extend(pads.map(|(source, index)| {
+        InputEvent::Gamepad(PadEvent {
+            pad: PadId { source, index },
+            state: pad,
+            connected: true,
+        })
+    }));
+    let start = now - FRAME * 2;
+    for event in &events {
+        scene.on_input(event, start);
+    }
+    scene.on_input(
+        &InputEvent::MouseMove {
+            dx: f64::from(angle.cos() * 200.0),
+            dy: f64::from(angle.sin() * 200.0),
+        },
+        start,
+    );
+    scene.tick(now);
 }
 
 /// A few held keys and buttons, a scroll, a fast up-right mouse sweep and a busy pad, played as frames up to `now`.

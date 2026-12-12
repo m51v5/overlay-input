@@ -6,6 +6,7 @@ mod pages;
 mod process;
 mod render;
 mod schema;
+mod thumbs;
 mod tree;
 
 pub use link::{Status, ToOverlay, ToWindow, WindowProcess};

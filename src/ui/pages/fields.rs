@@ -3,19 +3,27 @@
 use egui::{Grid, RichText, Ui};
 use serde_json::{Map, Value};
 
-use super::{gradient, keys, muted};
+use super::{gradient, keys, muted, parts};
 use crate::ui::schema::{FieldKind, FieldSpec, tidy};
 
-/// Option controls in a label | control grid; the key picker and gradient bar get full-width rows.
-/// `fallback` gives the value an unset optional number shows (what "auto" means now).
+/// Width of the control column, so a form fits the inspector.
+const CONTROL_WIDTH: f32 = 210.0;
+
+/// Option controls in a label | control grid; the key picker, gradient bar and part colors get full-width rows.
+/// `fallback` gives the value an unset option shows (what "auto" or a style means now).
 pub fn form(
     ui: &mut Ui,
     id: impl egui::AsIdSalt,
     specs: &[FieldSpec],
     map: &mut Map<String, Value>,
-    fallback: impl Fn(&str) -> Option<f64>,
+    fallback: impl Fn(&str) -> Option<Value>,
 ) {
-    let wide = |s: &FieldSpec| matches!(s.kind, FieldKind::Keys | FieldKind::Gradient);
+    let wide = |s: &FieldSpec| {
+        matches!(
+            s.kind,
+            FieldKind::Keys | FieldKind::Gradient | FieldKind::Parts
+        )
+    };
     ui.push_id(id, |ui| {
         let mut rest = specs;
         let mut chunk = 0;
@@ -26,14 +34,16 @@ pub fn form(
                 Grid::new(chunk)
                     .num_columns(2)
                     .spacing([16.0, 10.0])
-                    .min_col_width(150.0)
+                    .min_col_width(120.0)
                     .show(ui, |ui| {
                         for spec in narrow {
                             label(ui, spec, map);
                             ui.vertical(|ui| {
+                                // Grid cells don't limit width: help text wraps at a set width.
+                                ui.set_max_width(CONTROL_WIDTH);
                                 control(ui, spec, map, fallback(&spec.key));
                                 if let Some(help) = &spec.help {
-                                    ui.label(muted(help.as_str()).small());
+                                    ui.add(egui::Label::new(muted(help.as_str()).small()).wrap());
                                 }
                             });
                             ui.end_row();
@@ -49,14 +59,18 @@ pub fn form(
             if let Some(help) = &spec.help {
                 ui.label(muted(help.as_str()).small());
             }
-            control(ui, spec, map, None);
+            if spec.kind == FieldKind::Parts {
+                parts_control(ui, spec, map, &fallback);
+            } else {
+                control(ui, spec, map, None);
+            }
             ui.add_space(8.0);
             rest = after;
         }
     });
 }
 
-/// Option name (help on hover) and a reset button while it's set.
+/// Option name (help on hover); while it's set, an "edited" tag and a reset button.
 fn label(ui: &mut Ui, spec: &FieldSpec, map: &mut Map<String, Value>) {
     let is_set = map.get(&spec.key).is_some_and(|v| !v.is_null());
     ui.horizontal(|ui| {
@@ -68,11 +82,15 @@ fn label(ui: &mut Ui, spec: &FieldSpec, map: &mut Map<String, Value>) {
         if let Some(help) = &spec.help {
             label.on_hover_text(help);
         }
-        if is_set
-            && (spec.default.is_some() || spec.optional)
+        if !is_set {
+            return;
+        }
+        ui.label(RichText::new("edited").small().color(super::BLUE))
+            .on_hover_text("Set in this profile: changing the theme keeps it");
+        if (spec.default.is_some() || spec.optional)
             && ui
                 .small_button("↺")
-                .on_hover_text("Back to default")
+                .on_hover_text("Undo the edit: back to the default or the theme's value")
                 .clicked()
         {
             map.remove(&spec.key);
@@ -80,13 +98,13 @@ fn label(ui: &mut Ui, spec: &FieldSpec, map: &mut Map<String, Value>) {
     });
 }
 
-fn control(ui: &mut Ui, spec: &FieldSpec, map: &mut Map<String, Value>, fallback: Option<f64>) {
+fn control(ui: &mut Ui, spec: &FieldSpec, map: &mut Map<String, Value>, fallback: Option<Value>) {
     let key = spec.key.as_str();
-    let current = map
-        .get(key)
-        .filter(|v| !v.is_null())
-        .or(spec.default.as_ref())
-        .cloned()
+    let set = map.get(key).filter(|v| !v.is_null()).cloned();
+    let is_set = set.is_some();
+    let current = set
+        .or(fallback)
+        .or_else(|| spec.default.clone().filter(|v| !v.is_null()))
         .unwrap_or(Value::Null);
     match spec.kind {
         FieldKind::Boolean => {
@@ -140,7 +158,7 @@ fn control(ui: &mut Ui, spec: &FieldSpec, map: &mut Map<String, Value>, fallback
                 map.insert(key.to_owned(), Value::Array(pair.map(number).to_vec()));
             }
         }
-        FieldKind::Number | FieldKind::Integer => number_control(ui, spec, map, &current, fallback),
+        FieldKind::Number | FieldKind::Integer => number_control(ui, spec, map, &current, is_set),
         FieldKind::String => {
             let mut text = current.as_str().unwrap_or_default().to_owned();
             let edit = egui::TextEdit::singleline(&mut text).desired_width(240.0);
@@ -178,8 +196,66 @@ fn control(ui: &mut Ui, spec: &FieldSpec, map: &mut Map<String, Value>, fallback
                 }
             }
         }
-        FieldKind::Unknown => {
+        FieldKind::Unknown | FieldKind::Parts => {
             ui.label(muted(current.to_string()).monospace());
+        }
+    }
+}
+
+/// Per-key or per-button colors; unset ones show the theme's pressed, outline and label color.
+fn parts_control(
+    ui: &mut Ui,
+    spec: &FieldSpec,
+    map: &mut Map<String, Value>,
+    fallback: &impl Fn(&str) -> Option<Value>,
+) {
+    let key = spec.key.as_str();
+    let names: Vec<(String, String)> = if spec.options.is_empty() {
+        let preset = map
+            .get("preset")
+            .and_then(Value::as_str)
+            .unwrap_or("default");
+        keys::names(preset)
+    } else {
+        spec.options
+            .iter()
+            .map(|o| (o.value.clone(), o.label.clone()))
+            .collect()
+    };
+    // The widget-wide color (set or from the theme) is what an unset part shows.
+    let theme = |option: &str| {
+        map.get(option)
+            .filter(|v| !v.is_null())
+            .cloned()
+            .or_else(|| fallback(option))
+            .map_or([255, 255, 255], |v| rgb_of(&v))
+    };
+    let slots: Vec<parts::Slot> = spec
+        .slots
+        .iter()
+        .filter_map(|slot| {
+            let (key, label, option) = match slot.as_str() {
+                "pressed" => ("pressed", "Pressed", "pressed_color"),
+                "outline" => ("outline", "Outline", "outline_color"),
+                "label" => ("label", "Label", "label_color"),
+                _ => return None,
+            };
+            Some(parts::Slot {
+                key,
+                label,
+                theme: theme(option),
+            })
+        })
+        .collect();
+    let mut value = match map.get(key) {
+        Some(Value::Object(m)) => m.clone(),
+        _ => Map::new(),
+    };
+    if parts::editor(ui, ui.scope_id().with(key), &names, &slots, &mut value) {
+        if value.is_empty() {
+            map.remove(key);
+        } else {
+            map.insert(key.to_owned(), Value::Object(value));
         }
     }
 }
@@ -189,12 +265,12 @@ fn number_control(
     spec: &FieldSpec,
     map: &mut Map<String, Value>,
     current: &Value,
-    fallback: Option<f64>,
+    is_set: bool,
 ) {
     let key = spec.key.as_str();
     let integer = spec.kind == FieldKind::Integer;
     // Tidied, so the slider's step snapping doesn't count f32 noise (0.6000000238) as an edit.
-    let shown = current.as_f64().or(fallback).map(tidy);
+    let shown = current.as_f64().map(tidy);
     let Some(mut v) = shown else {
         // Optional, no default: "auto" until the user sets it.
         ui.horizontal(|ui| {
@@ -235,7 +311,7 @@ fn number_control(
     if changed && shown != Some(v) {
         map.insert(key.to_owned(), number(v));
     }
-    if spec.optional && current.is_null() {
+    if spec.optional && !is_set {
         ui.label(muted("not set: the default applies").small());
     }
 }

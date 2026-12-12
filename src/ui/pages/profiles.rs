@@ -1,4 +1,4 @@
-//! Profiles page: the list, the form, previews, the save bar and the name prompt.
+//! Profiles page: the gallery first; a profile opens the editor (layers, stage, inspector, save bar).
 
 use std::time::{Duration, Instant};
 
@@ -6,18 +6,15 @@ use egui::{Align, Frame, Id, Layout, Margin, RichText, Stroke, Ui};
 use serde_json::Value;
 
 use super::{
-    AppUi, BG, BLUE, BORDER, Confirm, DANGER, GREEN, GREEN_LIGHT, PANEL, PANEL_2, TEXT, Then, card,
-    layout, muted, placement,
+    AppUi, BG, BLUE, BORDER, Confirm, DANGER, GREEN, GREEN_LIGHT, PANEL, PANEL_2, Page, TEXT, Then,
+    card, layout, muted,
 };
 use crate::ui::host::{Command, HostView, Outcome, name_problem};
 
-/// The form needs this much width; the screen preview only shows if it leaves that much.
-const FORM_MIN_WIDTH: f32 = 540.0;
-const SCREEN_DEFAULT_WIDTH: f32 = 340.0;
-const SCREEN_MIN_WIDTH: f32 = 300.0;
-
 /// Edits settle this long before they go to the real overlay.
 const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(150);
+const LAYERS_WIDTH: f32 = 250.0;
+const INSPECTOR_WIDTH: f32 = 380.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum NamingMode {
@@ -35,6 +32,16 @@ pub(super) struct Naming {
 
 impl AppUi {
     pub(super) fn profiles_page(&mut self, ui: &mut Ui, host: &HostView) {
+        if self.gallery || self.selected.is_none() {
+            egui::CentralPanel::default()
+                .frame(
+                    Frame::new()
+                        .fill(BG)
+                        .inner_margin(Margin::symmetric(24, 16)),
+                )
+                .show(ui, |ui| self.gallery(ui, host));
+            return;
+        }
         if self.profile.is_some() {
             egui::Panel::bottom("savebar")
                 .frame(
@@ -44,136 +51,104 @@ impl AppUi {
                         .inner_margin(Margin::symmetric(16, 10)),
                 )
                 .show(ui, |ui| self.save_bar(ui, host));
-        }
-
-        egui::Panel::left("side")
-            .resizable(false)
-            .exact_size(200.0)
-            .frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(12, 8)))
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.profile_list(ui, host));
-            });
-
-        let room = ui.available_width();
-        if let Some(profile) = &self.profile
-            && room >= FORM_MIN_WIDTH + SCREEN_DEFAULT_WIDTH
-        {
-            egui::Panel::right("screen")
-                .resizable(true)
-                .default_size(SCREEN_DEFAULT_WIDTH)
-                .min_size(SCREEN_MIN_WIDTH)
-                .max_size(room - FORM_MIN_WIDTH)
-                .frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(16, 8)))
+            egui::Panel::left("layers")
+                .resizable(false)
+                .exact_size(LAYERS_WIDTH)
+                .frame(
+                    Frame::new()
+                        .fill(BG)
+                        .inner_margin(Margin::symmetric(10, 10)),
+                )
                 .show(ui, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        if let Some(cmd) = self.screen.show(ui, profile, &self.forms, host) {
-                            self.commands.push(cmd);
-                        }
-                    });
+                    if let Some(profile) = &mut self.profile {
+                        self.layout.tree(ui, profile, &self.forms);
+                    }
+                });
+            egui::Panel::right("inspector")
+                .resizable(false)
+                .exact_size(INSPECTOR_WIDTH)
+                .frame(
+                    Frame::new()
+                        .fill(PANEL)
+                        .inner_margin(Margin::symmetric(14, 12)),
+                )
+                .show(ui, |ui| {
+                    if let Some(profile) = &mut self.profile {
+                        self.inspector
+                            .show(ui, profile, &mut self.layout, &self.forms, host);
+                    }
                 });
         }
-
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(8, 8)))
+            .frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(10, 10)))
             .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| self.main(ui, host));
-            });
-    }
-
-    pub(super) fn profile_list(&mut self, ui: &mut Ui, host: &HostView) {
-        card(ui, "Profiles", |ui| {
-            if host.profiles.is_empty() {
-                ui.label(muted("No profiles yet."));
-            }
-            for name in &host.profiles {
-                let selected = self.selected.as_deref() == Some(name.as_str());
-                let active = host.active.as_deref() == Some(name.as_str());
-                let mut text = RichText::new(name);
-                if selected {
-                    text = text.strong();
+                if let Some(name) = self.selected.clone() {
+                    self.title_bar(ui, host, &name);
                 }
-                let row = ui
-                    .horizontal(|ui| {
-                        let r = ui
-                            .add_sized(
-                                [ui.available_width() - 20.0, 24.0],
-                                egui::Button::selectable(selected, text).truncate(),
-                            )
-                            .on_hover_text(name);
-                        if active {
-                            ui.label(RichText::new("●").color(GREEN_LIGHT))
-                                .on_hover_text("On the overlay");
-                        }
-                        r
-                    })
-                    .inner;
-                if row.clicked() && !selected {
-                    self.open(name.clone());
-                }
-            }
-            ui.add_space(6.0);
-            if ui.button("+ New profile").clicked() {
-                self.start_naming(NamingMode::New);
-            }
-            if ui.button("Open folder").clicked() {
-                self.commands.push(Command::OpenProfilesFolder);
-            }
-        });
-    }
-
-    pub(super) fn main(&mut self, ui: &mut Ui, host: &HostView) {
-        ui.set_max_width(ui.available_width().min(900.0));
-        if let Some(name) = self.selected.clone() {
-            self.title_bar(ui, host, &name);
-            ui.add_space(8.0);
-        } else {
-            card(ui, "", |ui| {
-                ui.label(muted("Pick a profile on the left, or create one."));
-                if ui.button("+ New profile").clicked() {
-                    self.start_naming(NamingMode::New);
-                }
-            });
-        }
-
-        match &mut self.profile {
-            Some(profile) => {
-                placement::show(ui, profile, &self.forms, host);
-                ui.add_space(8.0);
-                self.layout.show(ui, profile, &self.forms);
-                ui.add_space(24.0);
-            }
-            None => match (&self.selected, &self.error) {
-                (Some(_), Some(error)) => {
-                    card(ui, "", |ui| {
-                        ui.label(
-                            RichText::new(format!("● {error}"))
-                                .color(DANGER)
-                                .monospace(),
+                ui.add_space(6.0);
+                match &self.profile {
+                    Some(profile) => {
+                        self.stage.toolbar(ui);
+                        ui.add_space(4.0);
+                        let profile = profile.clone();
+                        let out = self.stage.show(
+                            ui,
+                            &profile,
+                            &self.forms,
+                            host,
+                            self.layout.selected(),
                         );
-                        ui.label(muted(
-                            "Fix the file in the profiles folder, then pick the profile again.",
-                        ));
-                    });
+                        if let Some(command) = out.command {
+                            self.commands.push(command);
+                        }
+                        if let Some(select) = out.select {
+                            self.layout.reveal(select);
+                        }
+                    }
+                    None => match &self.error {
+                        Some(error) => {
+                            card(ui, "", |ui| {
+                                ui.label(
+                                    RichText::new(format!("● {error}"))
+                                        .color(DANGER)
+                                        .monospace(),
+                                );
+                                ui.label(muted(
+                                    "Fix the file in the profiles folder; it opens here once it's saved. \
+                                     The overlay keeps what it shows.",
+                                ));
+                                if ui.button("Open folder").clicked() {
+                                    self.commands.push(Command::OpenProfilesFolder);
+                                }
+                            });
+                        }
+                        None => {
+                            ui.label(muted("Loading…"));
+                        }
+                    },
                 }
-                (Some(_), None) => {
-                    ui.label(muted("Loading…"));
-                }
-                _ => {}
-            },
-        }
+            });
     }
 
     pub(super) fn title_bar(&mut self, ui: &mut Ui, host: &HostView, name: &str) {
         let dirty = self.dirty();
         ui.horizontal(|ui| {
-            // Long names give way to the buttons on this row.
-            let name_width = (ui.available_width() - 420.0).max(80.0);
-            ui.scope(|ui| {
-                ui.set_max_width(name_width);
-                ui.add(egui::Label::new(RichText::new(name).heading()).truncate());
-            });
+            if self
+                .naming
+                .as_ref()
+                .is_some_and(|n| n.mode == NamingMode::Rename)
+            {
+                self.rename_in_place(ui, host, name);
+            } else {
+                self.switcher(ui, host, name);
+            }
+            if ui
+                .button("▦ All profiles")
+                .on_hover_text("Every profile, with previews")
+                .clicked()
+            {
+                self.go_to_gallery();
+            }
             let active = host.active.as_deref() == Some(name);
             if active {
                 Frame::new()
@@ -191,48 +166,89 @@ impl AppUi {
                 self.commands.push(Command::Activate(name.to_owned()));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let delete = ui
-                    .add_enabled(!dirty && !active, egui::Button::new("Delete"))
-                    .on_disabled_hover_text(if active {
-                        "Show another profile on the overlay first"
-                    } else {
-                        "Save or discard first"
-                    });
-                if delete.clicked() {
-                    self.confirm = Some(Confirm::Delete(name.to_owned()));
-                }
-                if ui
-                    .add_enabled(!dirty, egui::Button::new("Rename"))
-                    .on_disabled_hover_text("Save or discard first")
-                    .clicked()
-                {
-                    self.start_naming(NamingMode::Rename);
-                }
-                if ui
-                    .add_enabled(!dirty, egui::Button::new("Duplicate"))
-                    .on_disabled_hover_text("Save or discard first")
-                    .clicked()
-                {
-                    self.start_naming(NamingMode::Duplicate);
-                }
+                ui.menu_button("⋯", |ui| {
+                    if ui
+                        .add_enabled(!dirty, egui::Button::new("Rename"))
+                        .on_disabled_hover_text("Save or discard first")
+                        .clicked()
+                    {
+                        self.start_naming(NamingMode::Rename);
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(!dirty, egui::Button::new("Duplicate"))
+                        .on_disabled_hover_text("Save or discard first")
+                        .clicked()
+                    {
+                        self.start_naming(NamingMode::Duplicate);
+                        ui.close();
+                    }
+                    if ui.button("Open profiles folder").clicked() {
+                        self.commands.push(Command::OpenProfilesFolder);
+                        ui.close();
+                    }
+                    ui.separator();
+                    let delete = ui
+                        .add_enabled(
+                            !dirty && !active,
+                            egui::Button::new(RichText::new("Delete").color(DANGER)),
+                        )
+                        .on_disabled_hover_text(if active {
+                            "Show another profile on the overlay first"
+                        } else {
+                            "Save or discard first"
+                        });
+                    if delete.clicked() {
+                        self.confirm = Some(Confirm::Delete(name.to_owned()));
+                        ui.close();
+                    }
+                });
             });
         });
     }
 
-    /// Name prompt for New / Duplicate / Rename, as a dialog so it's never scrolled out of view.
-    pub(super) fn name_dialog(&mut self, ctx: &egui::Context, host: &HostView) {
-        let selected = self.selected.clone().unwrap_or_default();
+    /// Rename right in the title: Enter renames, Esc cancels.
+    fn rename_in_place(&mut self, ui: &mut Ui, host: &HostView, name: &str) {
+        let problem = self.name_problem(host);
         let Some(naming) = &mut self.naming else {
             return;
         };
-        let (title, action) = match naming.mode {
-            NamingMode::New => ("New profile".to_owned(), "Create"),
-            NamingMode::Duplicate => (format!("Duplicate \"{selected}\" as"), "Duplicate"),
-            NamingMode::Rename => (format!("Rename \"{selected}\" to"), "Rename"),
-        };
-        let current = (naming.mode == NamingMode::Rename).then_some(selected.as_str());
+        let edit = ui.add(
+            egui::TextEdit::singleline(&mut naming.text)
+                .char_limit(64)
+                .desired_width(220.0)
+                .font(egui::TextStyle::Heading),
+        );
+        if std::mem::take(&mut naming.focus) {
+            edit.request_focus();
+        }
+        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.naming = None;
+            return;
+        }
+        if let Some(error) = &naming.error {
+            ui.label(RichText::new(format!("● {error}")).color(DANGER));
+        } else if let Some(problem) = &problem {
+            ui.label(muted(problem.as_str()));
+        }
+        if enter && problem.is_none() {
+            naming.error = None;
+            self.commands.push(Command::Rename {
+                from: name.to_owned(),
+                to: naming.text.clone(),
+            });
+        }
+    }
+
+    /// Why the name being typed can't be used, if it can't.
+    fn name_problem(&self, host: &HostView) -> Option<String> {
+        let naming = self.naming.as_ref()?;
+        let current = (naming.mode == NamingMode::Rename)
+            .then_some(self.selected.as_deref())
+            .flatten();
         let name = naming.text.as_str();
-        let problem = name_problem(name).map(str::to_owned).or_else(|| {
+        name_problem(name).map(str::to_owned).or_else(|| {
             if Some(name) == current {
                 return Some("That is the current name.".into());
             }
@@ -244,7 +260,21 @@ impl AppUi {
                         && Some(t.to_lowercase()) != current.map(str::to_lowercase)
                 })
                 .then(|| "A profile with that name already exists.".into())
-        });
+        })
+    }
+
+    /// Name prompt for New and Duplicate, as a dialog so it's never scrolled out of view.
+    pub(super) fn name_dialog(&mut self, ctx: &egui::Context, host: &HostView) {
+        let selected = self.selected.clone().unwrap_or_default();
+        let problem = self.name_problem(host);
+        let Some(naming) = &mut self.naming else {
+            return;
+        };
+        let (title, action) = match naming.mode {
+            NamingMode::New => ("New profile".to_owned(), "Create"),
+            NamingMode::Duplicate => (format!("Duplicate \"{selected}\" as"), "Duplicate"),
+            NamingMode::Rename => return,
+        };
 
         let mut submit = false;
         let mut cancel = false;
@@ -286,9 +316,8 @@ impl AppUi {
             let to = naming.text.clone();
             naming.error = None;
             self.commands.push(match naming.mode {
-                NamingMode::New => Command::Create(to),
                 NamingMode::Duplicate => Command::Duplicate { from: selected, to },
-                NamingMode::Rename => Command::Rename { from: selected, to },
+                _ => Command::Create(to),
             });
         }
     }
@@ -341,14 +370,24 @@ impl AppUi {
     }
 
     pub(super) fn shortcuts(&mut self, ctx: &egui::Context) {
-        let save = ctx.input_mut(|i| {
-            i.consume_shortcut(&egui::KeyboardShortcut::new(
-                egui::Modifiers::COMMAND,
-                egui::Key::S,
-            ))
+        let (save, switch) = ctx.input_mut(|i| {
+            (
+                i.consume_shortcut(&egui::KeyboardShortcut::new(
+                    egui::Modifiers::COMMAND,
+                    egui::Key::S,
+                )),
+                i.consume_shortcut(&egui::KeyboardShortcut::new(
+                    egui::Modifiers::COMMAND,
+                    egui::Key::P,
+                )),
+            )
         });
         if save && self.dirty() && self.confirm.is_none() {
             self.save();
+        }
+        if switch && self.page == Page::Profiles && !self.gallery && self.selected.is_some() {
+            self.switcher.focus = true;
+            egui::Popup::toggle_id(ctx, super::switcher::id());
         }
     }
 
@@ -397,11 +436,26 @@ impl AppUi {
         }
     }
 
+    /// Opens a profile in the editor; with unsaved changes, asks first.
     pub(super) fn open(&mut self, name: String) {
-        if self.dirty() {
+        if self.dirty() && self.selected.as_deref() != Some(name.as_str()) {
             self.confirm = Some(Confirm::Discard(Then::Open(name)));
-        } else {
+            return;
+        }
+        self.page = Page::Profiles;
+        self.gallery = false;
+        if self.selected.as_deref() != Some(name.as_str()) || self.profile.is_none() {
             self.load(name);
+        }
+    }
+
+    /// The gallery; with unsaved changes, asks first.
+    pub(super) fn go_to_gallery(&mut self) {
+        self.page = Page::Profiles;
+        if self.dirty() {
+            self.confirm = Some(Confirm::Discard(Then::Gallery));
+        } else {
+            self.gallery = true;
         }
     }
 
@@ -452,10 +506,28 @@ impl AppUi {
         }
     }
 
+    /// What was waiting for the unsaved-changes question.
+    pub(super) fn then(&mut self, then: Then) {
+        match then {
+            Then::Open(name) => {
+                self.page = Page::Profiles;
+                self.gallery = false;
+                self.load(name);
+            }
+            Then::Name(mode) => self.start_naming(mode),
+            Then::Gallery => {
+                self.page = Page::Profiles;
+                self.gallery = true;
+            }
+        }
+    }
+
     pub(super) fn named(&mut self, to: String, result: Outcome, verb: &str) {
         match result {
             Ok(_) => {
                 self.naming = None;
+                self.gallery = false;
+                self.page = Page::Profiles;
                 self.load(to.clone());
                 self.notice = Some(format!("{verb} \"{to}\"."));
             }
