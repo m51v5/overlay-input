@@ -110,11 +110,16 @@ impl AppUi {
                         );
                     }
                     Thumb::Failed(e) => {
-                        ui.painter().text(
-                            area.center(),
-                            egui::Align2::CENTER_CENTER,
+                        // Wrapped and kept inside the preview, however long the error.
+                        let galley = ui.painter().layout(
                             format!("⚠ {}", gallery::short_error(e)),
                             egui::FontId::proportional(12.0),
+                            DANGER,
+                            area.width() - 32.0,
+                        );
+                        ui.painter_at(area).galley(
+                            area.center() - galley.size() / 2.0,
+                            galley,
                             DANGER,
                         );
                     }

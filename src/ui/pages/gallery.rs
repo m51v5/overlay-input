@@ -194,8 +194,9 @@ pub fn card(ui: &mut Ui, thumbs: &mut Thumbs, host: &HostView, name: &str, width
 /// The first line of a load error, without the file path the card already names.
 pub fn short_error(error: &str) -> String {
     let first = error.lines().next().unwrap_or(error);
+    // `profile "C:\...\x.toml": ...` or `read "C:\...\x.toml": ...`: drop up to the path's end.
     match first.split_once("\": ") {
-        Some((head, rest)) if head.starts_with("profile \"") => rest.to_owned(),
+        Some((head, rest)) if head.contains('\\') || head.contains('/') => rest.to_owned(),
         _ => first.to_owned(),
     }
 }
@@ -295,6 +296,13 @@ mod tests {
     fn errors_drop_the_path() {
         let e = "profile \"D:\\p\\x.toml\": TOML parse error at line 9\nmore";
         assert_eq!(short_error(e), "TOML parse error at line 9");
+        let missing = "read \"D:\\p\\profiles\\default.toml\": The system cannot find the file";
+        assert_eq!(short_error(missing), "The system cannot find the file");
+        assert_eq!(
+            short_error("unknown field \"glo\": expected one of ..."),
+            "unknown field \"glo\": expected one of ...",
+            "a message without a path stays whole"
+        );
         assert_eq!(short_error("something else"), "something else");
     }
 
