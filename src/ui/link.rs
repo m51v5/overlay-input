@@ -24,6 +24,16 @@ pub enum ToOverlay {
     SetWindowBackground([u8; 3]),
     SetHideFromCapture(bool),
     SetShowWindowAtStart(bool),
+    /// Pin or unpin a profile, by name.
+    SetPinned {
+        name: String,
+        pinned: bool,
+    },
+    /// A profile file was renamed: its pin and place in Recent follow it.
+    Renamed {
+        from: String,
+        to: String,
+    },
     /// Quit the whole app; the window has already asked about unsaved changes.
     Quit,
 }
@@ -53,6 +63,12 @@ pub struct Status {
     pub hide_from_capture: bool,
     pub window_background: [u8; 3],
     pub show_window_at_start: bool,
+    /// Pinned profile names, in pin order.
+    #[serde(default)]
+    pub pinned: Vec<String>,
+    /// Profile names, most recently shown first.
+    #[serde(default)]
+    pub recent: Vec<String>,
 }
 
 pub fn send<T: Serialize>(mut pipe: impl Write, message: &T) -> io::Result<()> {

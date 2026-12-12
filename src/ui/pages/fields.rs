@@ -6,6 +6,9 @@ use serde_json::{Map, Value};
 use super::{gradient, keys, muted, parts};
 use crate::ui::schema::{FieldKind, FieldSpec, tidy};
 
+/// Width of the control column, so a form fits the inspector.
+const CONTROL_WIDTH: f32 = 210.0;
+
 /// Option controls in a label | control grid; the key picker, gradient bar and part colors get full-width rows.
 /// `fallback` gives the value an unset option shows (what "auto" or a style means now).
 pub fn form(
@@ -31,14 +34,16 @@ pub fn form(
                 Grid::new(chunk)
                     .num_columns(2)
                     .spacing([16.0, 10.0])
-                    .min_col_width(150.0)
+                    .min_col_width(120.0)
                     .show(ui, |ui| {
                         for spec in narrow {
                             label(ui, spec, map);
                             ui.vertical(|ui| {
+                                // Grid cells don't limit width: help text wraps at a set width.
+                                ui.set_max_width(CONTROL_WIDTH);
                                 control(ui, spec, map, fallback(&spec.key));
                                 if let Some(help) = &spec.help {
-                                    ui.label(muted(help.as_str()).small());
+                                    ui.add(egui::Label::new(muted(help.as_str()).small()).wrap());
                                 }
                             });
                             ui.end_row();

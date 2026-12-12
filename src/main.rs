@@ -4,6 +4,7 @@
 mod app;
 mod autostart;
 mod dialog;
+mod files;
 mod input;
 mod instance;
 mod logfile;

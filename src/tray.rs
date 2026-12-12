@@ -1,7 +1,11 @@
 //! Tray icon: quick controls and the way back to the app window, which has everything else.
 
+use std::path::{Path, PathBuf};
+
 use anyhow::{Context, Result};
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use tray_icon::menu::{
+    CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
+};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
@@ -46,8 +50,57 @@ pub fn is_open_request(event: &TrayIconEvent) -> bool {
     )
 }
 
+/// Up to this many profiles, the Profile submenu lists them all.
+const TRAY_ALL_MAX: usize = 10;
+/// Recent profiles listed when there are more.
+const TRAY_RECENT: usize = 5;
+
+/// The Profile submenu as groups (separated in the menu), and whether "More profiles…" follows.
+/// Few profiles: all of them. Many: the one on the overlay, the pins, then the last few used.
+pub fn tray_groups(
+    all: &[PathBuf],
+    active: Option<&Path>,
+    pinned: &[String],
+    recent: &[String],
+) -> (Vec<Vec<PathBuf>>, bool) {
+    if all.len() <= TRAY_ALL_MAX {
+        return (vec![all.to_vec()], false);
+    }
+    let find = |file: &String| {
+        all.iter()
+            .find(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(file))
+            })
+            .cloned()
+    };
+    let active: Vec<PathBuf> = active
+        .and_then(|a| all.iter().find(|p| *p == a))
+        .cloned()
+        .into_iter()
+        .collect();
+    let pins: Vec<PathBuf> = pinned
+        .iter()
+        .filter_map(find)
+        .filter(|p| !active.contains(p))
+        .collect();
+    let recent: Vec<PathBuf> = recent
+        .iter()
+        .filter_map(find)
+        .filter(|p| !active.contains(p) && !pins.contains(p))
+        .take(TRAY_RECENT)
+        .collect();
+    let groups = [active, pins, recent]
+        .into_iter()
+        .filter(|g| !g.is_empty())
+        .collect();
+    (groups, true)
+}
+
 pub enum TrayAction {
     SelectProfile(usize),
+    /// "More profiles…": the app window has the full list.
+    MoreProfiles,
     OpenWindow,
     ToggleHidden,
     Quit,
@@ -57,6 +110,9 @@ pub struct Tray {
     icon: TrayIcon,
     profiles_menu: Submenu,
     profile_items: Vec<CheckMenuItem>,
+    /// Separators and "More profiles…" currently in the Profile submenu.
+    extra_items: Vec<Box<dyn IsMenuItem>>,
+    more: MenuItem,
     open: MenuItem,
     show_hide: MenuItem,
     quit: MenuItem,
@@ -99,6 +155,8 @@ impl Tray {
             icon: tray,
             profiles_menu,
             profile_items: Vec::new(),
+            extra_items: Vec::new(),
+            more: MenuItem::new("More profiles…", true, None),
             open,
             show_hide,
             quit,
@@ -116,6 +174,8 @@ impl Tray {
             .position(|item| *item.id() == event.id)
         {
             Some(TrayAction::SelectProfile(i))
+        } else if event.id == *self.more.id() {
+            Some(TrayAction::MoreProfiles)
         } else if event.id == *self.open.id() {
             Some(TrayAction::OpenWindow)
         } else if event.id == *self.show_hide.id() {
@@ -127,17 +187,39 @@ impl Tray {
         }
     }
 
-    /// Replaces the Profile submenu entries.
-    pub fn set_profiles(&mut self, names: &[String], active: Option<usize>) {
+    /// Replaces the Profile submenu: `groups` of names with separators between, then "More profiles…" if `more`.
+    /// `active` indexes the names counted across all groups.
+    pub fn set_profiles(&mut self, groups: &[Vec<String>], active: Option<usize>, more: bool) {
         for item in self.profile_items.drain(..) {
             let _ = self.profiles_menu.remove(&item);
         }
-        for (i, name) in names.iter().enumerate() {
-            let item = CheckMenuItem::new(name, true, Some(i) == active, None);
-            if let Err(e) = self.profiles_menu.append(&item) {
-                tracing::warn!(error = %e, name, "tray profile item");
+        for item in self.extra_items.drain(..) {
+            let _ = self.profiles_menu.remove(item.as_ref());
+        }
+        let append = |menu: &Submenu, item: &dyn IsMenuItem| {
+            if let Err(e) = menu.append(item) {
+                tracing::warn!(error = %e, "tray profile item");
             }
-            self.profile_items.push(item);
+        };
+        for (g, names) in groups.iter().enumerate() {
+            if g > 0 {
+                let separator = PredefinedMenuItem::separator();
+                append(&self.profiles_menu, &separator);
+                self.extra_items.push(Box::new(separator));
+            }
+            for name in names {
+                let i = self.profile_items.len();
+                let item = CheckMenuItem::new(name, true, Some(i) == active, None);
+                append(&self.profiles_menu, &item);
+                self.profile_items.push(item);
+            }
+        }
+        if more {
+            let separator = PredefinedMenuItem::separator();
+            append(&self.profiles_menu, &separator);
+            append(&self.profiles_menu, &self.more);
+            self.extra_items.push(Box::new(separator));
+            self.extra_items.push(Box::new(self.more.clone()));
         }
     }
 
@@ -205,6 +287,56 @@ mod tests {
             rect: Rect::default(),
             button,
         }
+    }
+
+    fn files(n: usize) -> Vec<PathBuf> {
+        (0..n)
+            .map(|i| PathBuf::from(format!("p{i:02}.toml")))
+            .collect()
+    }
+
+    #[test]
+    fn few_profiles_are_all_listed() {
+        let all = files(TRAY_ALL_MAX);
+        let (groups, more) = tray_groups(&all, Some(&all[3]), &[], &[]);
+        assert_eq!(groups, vec![all.clone()]);
+        assert!(!more);
+    }
+
+    #[test]
+    fn many_profiles_list_active_pins_and_recent() {
+        let all = files(500);
+        let pinned = [
+            "P07.toml".to_owned(),
+            "p03.toml".to_owned(),
+            "gone.toml".to_owned(),
+        ];
+        let recent: Vec<String> = [
+            "p03.toml", "p01.toml", "p02.toml", "p04.toml", "p05.toml", "p06.toml", "p08.toml",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let (groups, more) = tray_groups(&all, Some(&all[1]), &pinned, &recent);
+        assert!(more);
+        assert_eq!(
+            groups[0],
+            [all[1].clone()],
+            "the profile on the overlay first"
+        );
+        assert_eq!(
+            groups[1],
+            [all[7].clone(), all[3].clone()],
+            "pins in pin order; missing files skipped"
+        );
+        let recent_names: Vec<_> = groups[2]
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            recent_names,
+            ["p02.toml", "p04.toml", "p05.toml", "p06.toml", "p08.toml"],
+            "no repeats, at most 5"
+        );
     }
 
     #[test]

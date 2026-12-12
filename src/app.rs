@@ -25,7 +25,7 @@ use crate::profile::{self, Profile};
 use crate::render::glow::GlowCache;
 use crate::scene::Scene;
 use crate::settings::{self, Display, Output, Settings, State};
-use crate::tray::{Tray, TrayAction};
+use crate::tray::{self, Tray, TrayAction};
 use crate::ui::{Status, ToOverlay, ToWindow, WindowProcess};
 use crate::widgets::{Canvas, Resources};
 
@@ -89,6 +89,8 @@ pub struct App {
     /// Holds settings.toml, state.toml and the log.
     app_dir: PathBuf,
     profiles: Vec<PathBuf>,
+    /// Profiles in the tray's Profile submenu, in menu order.
+    tray_profiles: Vec<PathBuf>,
     active_profile: Option<PathBuf>,
     _watcher: Option<RecommendedWatcher>,
     /// Started on first profile with a gamepad widget; paused when hidden or unused.
@@ -138,6 +140,7 @@ impl App {
             app_dir: settings::app_dir(&profiles_dir),
             profiles_dir,
             profiles: Vec::new(),
+            tray_profiles: Vec::new(),
             active_profile: None,
             _watcher: None,
             gamepads: None,
@@ -394,9 +397,13 @@ impl App {
                     tray.set_profile_name(&name);
                 }
                 tracing::info!(profile = %name, "profile loaded");
-                self.state.last_profile =
-                    path.file_name().map(|n| n.to_string_lossy().into_owned());
+                let file = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                if let Some(file) = &file {
+                    self.state.used(file);
+                }
+                self.state.last_profile = file;
                 self.save_state();
+                self.refresh_tray_profiles();
             }
             Err(e) => {
                 tracing::error!("{e:#}");
@@ -493,7 +500,27 @@ impl App {
             hide_from_capture: self.state.hide_from_capture,
             window_background: self.state.window_background,
             show_window_at_start: self.settings.show_window_at_start,
+            pinned: self
+                .state
+                .pinned
+                .iter()
+                .map(|f| profile::display_name(Path::new(f)))
+                .collect(),
+            recent: self
+                .state
+                .recent
+                .iter()
+                .map(|f| profile::display_name(Path::new(f)))
+                .collect(),
         }));
+    }
+
+    /// `state.toml` keeps file names; the window uses profile names without `.toml`.
+    fn file_name_of(&self, name: &str) -> String {
+        let file = format!("{name}.toml");
+        profile::find_file(&self.profiles_dir, &file)
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or(file)
     }
 
     /// Runs what the app window asked for and answers it.
@@ -523,6 +550,20 @@ impl App {
                 let saved = self.settings.save(&self.app_dir);
                 self.send_status();
                 saved
+            }
+            ToOverlay::SetPinned { name, pinned } => {
+                let file = self.file_name_of(&name);
+                self.state.set_pinned(&file, pinned);
+                self.save_state();
+                self.refresh_profile_list();
+                Ok(())
+            }
+            ToOverlay::Renamed { from, to } => {
+                self.state
+                    .renamed(&format!("{from}.toml"), &self.file_name_of(&to));
+                self.save_state();
+                self.refresh_profile_list();
+                Ok(())
             }
             ToOverlay::Quit => {
                 tracing::info!("quit from the app window");
@@ -665,16 +706,36 @@ impl App {
 
     fn refresh_profile_list(&mut self) {
         self.profiles = profile::list_profiles(&self.profiles_dir);
-        let names: Vec<String> = self
+        // An empty list may be a folder we couldn't read: keep the pins then.
+        let files: Vec<String> = self
             .profiles
             .iter()
-            .map(|p| profile::display_name(p))
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        if !files.is_empty() && self.state.keep_only(&files) {
+            self.save_state();
+        }
+        self.refresh_tray_profiles();
+        self.send_status();
+    }
+
+    /// Rebuilds the tray's Profile submenu from the list, pins and recent profiles.
+    fn refresh_tray_profiles(&mut self) {
+        let (groups, more) = tray::tray_groups(
+            &self.profiles,
+            self.active_profile.as_deref(),
+            &self.state.pinned,
+            &self.state.recent,
+        );
+        self.tray_profiles = groups.iter().flatten().cloned().collect();
+        let names: Vec<Vec<String>> = groups
+            .iter()
+            .map(|g| g.iter().map(|p| profile::display_name(p)).collect())
             .collect();
         let active = self.active_index();
         if let Some(tray) = &mut self.tray {
-            tray.set_profiles(&names, active);
+            tray.set_profiles(&names, active, more);
         }
-        self.send_status();
     }
 
     fn sync_tray_selection(&self) {
@@ -684,9 +745,10 @@ impl App {
         self.send_status();
     }
 
+    /// Index of the profile on the overlay in the tray's Profile submenu.
     fn active_index(&self) -> Option<usize> {
         let active = self.active_profile.as_ref()?;
-        self.profiles.iter().position(|p| p == active)
+        self.tray_profiles.iter().position(|p| p == active)
     }
 
     fn reload_profiles(&mut self) -> Result<()> {
@@ -698,6 +760,9 @@ impl App {
             Some(path) if path.exists() => self.activate_profile(&path),
             Some(path) => {
                 tracing::warn!(?path, "active profile was removed; keeping current layout");
+                if let Some(tray) = &mut self.tray {
+                    tray.set_profile_name(&format!("{} (deleted)", profile::display_name(&path)));
+                }
                 Ok(())
             }
             None => Ok(()),
@@ -870,13 +935,13 @@ impl ApplicationHandler<UserEvent> for App {
         };
         match action {
             TrayAction::SelectProfile(i) => {
-                if let Some(path) = self.profiles.get(i).cloned()
+                if let Some(path) = self.tray_profiles.get(i).cloned()
                     && let Err(e) = self.activate_profile(&path)
                 {
                     self.fail(event_loop, e);
                 }
             }
-            TrayAction::OpenWindow => self.open_app_window(),
+            TrayAction::OpenWindow | TrayAction::MoreProfiles => self.open_app_window(),
             TrayAction::ToggleHidden => self.toggle_hidden(event_loop),
             TrayAction::Quit => {
                 tracing::info!("quit from tray");

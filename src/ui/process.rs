@@ -1,10 +1,11 @@
 //! The window process (`--ui`): shows the app window, works on profile files itself, asks the overlay for the rest.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
+use std::time::SystemTime;
 
 use anyhow::{Result, anyhow};
 use eframe::{CreationContext, NativeOptions};
@@ -21,8 +22,9 @@ use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use super::host::{Command, HostView, Outcome, Reply, json_to_toml, with_display_name};
 use super::link::{ToOverlay, ToWindow, receive, send};
 use super::pages::{self, AppUi};
-use super::render::render_pixmap;
+use super::render::{render_pixmap, widget_rects};
 use crate::autostart;
+use crate::files;
 use crate::overlay::monitor_infos;
 use crate::profile::{self, Profile};
 use crate::scene::Scene;
@@ -38,9 +40,14 @@ pub fn run(profiles_dir: PathBuf) -> Result<()> {
         return Ok(());
     };
     let resources = Resources::load()?;
+    let (profiles, modified) = profile_list(&profiles_dir);
     let host = HostView {
         version: env!("CARGO_PKG_VERSION"),
-        profiles: profile_names(&profiles_dir),
+        profiles_dir: profiles_dir.clone(),
+        profiles,
+        modified,
+        pinned: status.pinned,
+        recent: status.recent,
         active: status.active,
         previewing: status.previewing,
         monitors: monitor_infos(),
@@ -176,6 +183,8 @@ impl WindowApp {
                 self.host.hide_from_capture = status.hide_from_capture;
                 self.host.window_background = status.window_background;
                 self.host.show_window_at_start = status.show_window_at_start;
+                self.host.pinned = status.pinned;
+                self.host.recent = status.recent;
                 self.refresh_profiles();
             }
             ToWindow::Reply(result) => match self.waiting.pop_front() {
@@ -205,6 +214,10 @@ impl WindowApp {
             Command::SetWindowBackground(color) => ToOverlay::SetWindowBackground(*color),
             Command::SetHideFromCapture(on) => ToOverlay::SetHideFromCapture(*on),
             Command::SetShowWindowAtStart(on) => ToOverlay::SetShowWindowAtStart(*on),
+            Command::SetPinned { name, pinned } => ToOverlay::SetPinned {
+                name: name.clone(),
+                pinned: *pinned,
+            },
             Command::Preview(profile) => match json_to_toml("preview", profile) {
                 Ok(text) => ToOverlay::Preview(text),
                 Err(e) => return self.finish(command, Err(e)),
@@ -258,8 +271,9 @@ impl WindowApp {
                     .get(parsed.monitor)
                     .or(self.host.monitors.first())
                     .map_or(1.0, |m| m.scale);
+                let rects = widget_rects(&scene, dpi);
                 render_pixmap(&mut scene, dpi, *sample)
-                    .map(Reply::Image)
+                    .map(|pixmap| Reply::Image { pixmap, rects })
                     .map_err(|e| format!("{e:#}"))
             }
             Command::Create(name) => {
@@ -289,6 +303,13 @@ impl WindowApp {
                 std::fs::rename(&old, &new).map_err(|e| format!("rename {from} → {to}: {e}"))?;
                 write_profile(&new, &with_display_name(&text, to))?;
                 tracing::info!(%from, %to, "renamed from the window");
+                self.ask(
+                    None,
+                    ToOverlay::Renamed {
+                        from: from.clone(),
+                        to: to.clone(),
+                    },
+                );
                 self.refresh_profiles();
                 if self.host.active.as_deref() == Some(from.as_str()) {
                     self.ask(None, ToOverlay::Activate(to.clone()));
@@ -341,7 +362,7 @@ impl WindowApp {
     }
 
     fn refresh_profiles(&mut self) {
-        self.host.profiles = profile_names(&self.profiles_dir);
+        (self.host.profiles, self.host.modified) = profile_list(&self.profiles_dir);
     }
 
     fn profile_path(&self, name: &str) -> PathBuf {
@@ -375,15 +396,24 @@ fn focus(ctx: &egui::Context) {
     ctx.send_viewport_cmd(ViewportCommand::Focus);
 }
 
-fn profile_names(dir: &Path) -> Vec<String> {
-    profile::list_profiles(dir)
+/// Profile names and when each file last changed; reads the folder, never the files.
+fn profile_list(dir: &Path) -> (Vec<String>, HashMap<String, SystemTime>) {
+    let files = profile::list_profiles(dir);
+    let names = files.iter().map(|p| profile::display_name(p)).collect();
+    let modified = files
         .iter()
-        .map(|p| profile::display_name(p))
-        .collect()
+        .filter_map(|p| {
+            Some((
+                profile::display_name(p),
+                p.metadata().ok()?.modified().ok()?,
+            ))
+        })
+        .collect();
+    (names, modified)
 }
 
 fn write_profile(path: &Path, text: &str) -> Result<(), String> {
-    std::fs::write(path, text).map_err(|e| {
+    files::write_atomic(path, text).map_err(|e| {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         format!("write {name}: {e}")
     })
@@ -441,6 +471,7 @@ pub(super) fn system_fonts() -> Result<FontDefinitions> {
         }
     };
     let text = load("segoe", "segoeui.ttf");
+    let semibold = load("segoe-semibold", "seguisb.ttf");
     let symbols = load("symbols", "seguisym.ttf");
     let mono = load("consolas", "consola.ttf");
     if !text && !symbols && !mono {
@@ -464,5 +495,11 @@ pub(super) fn system_fonts() -> Result<FontDefinitions> {
         let fallback = fonts.families[&FontFamily::Monospace].clone();
         fonts.families.insert(FontFamily::Proportional, fallback);
     }
+    // Titles: Segoe UI Semibold, or the regular text font without it.
+    let mut titles = pick(&[(semibold, "segoe-semibold")]);
+    titles.extend(fonts.families[&FontFamily::Proportional].iter().cloned());
+    fonts
+        .families
+        .insert(FontFamily::Name(pages::SEMIBOLD.into()), titles);
     Ok(fonts)
 }

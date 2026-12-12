@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
+use crate::files;
+
 /// Shipped profile, written to `profiles/` on first run and used if a profile fails to load.
 pub const BUILTIN_DEFAULT: &str = include_str!("../../assets/profiles/default.toml");
 
@@ -194,7 +196,7 @@ pub fn seed_profiles(dir: &Path) -> Result<()> {
     };
     for (name, text) in seeds {
         if find_file(dir, name).is_none() {
-            std::fs::write(dir.join(name), text).with_context(|| format!("write {name}"))?;
+            files::write_atomic(&dir.join(name), text).with_context(|| format!("write {name}"))?;
             tracing::info!(?dir, file = name, "seeded profile");
         }
     }
@@ -226,7 +228,7 @@ pub fn replace_with_builtin(default: &Path) -> Result<PathBuf> {
         .expect("a free name");
     std::fs::rename(default, &backup)
         .with_context(|| format!("back up {default:?} as {backup:?}"))?;
-    std::fs::write(default, BUILTIN_DEFAULT).with_context(|| format!("write {default:?}"))?;
+    files::write_atomic(default, BUILTIN_DEFAULT).with_context(|| format!("write {default:?}"))?;
     Ok(backup)
 }
 
